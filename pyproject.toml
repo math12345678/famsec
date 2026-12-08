@@ -1,0 +1,76 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "famsec"
+version = "0.1.0"
+description = "Fragment Attributed Molecular System Energy Change (FAMSEC) analysis tool for IQA/QCT"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [
+    { name = "University of Pretoria QCT Group" },
+]
+keywords = ["quantum chemistry", "QCT", "IQA", "FAMSEC", "AIMAll", "QTAIM"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Chemistry",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
+dependencies = [
+    "numpy>=1.26",
+    "pandas>=2.1",
+    "matplotlib>=3.8",
+    "click>=8.1",
+    "pydantic>=2.6",
+    "openpyxl>=3.1",
+]
+
+[project.optional-dependencies]
+gui = [
+    "PySide6-Essentials>=6.7",
+]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+    "mypy>=1.11",
+    "PySide6-Essentials>=6.7",
+]
+
+[project.scripts]
+famsec = "famsec.cli:main"
+famsec-gui = "famsec.gui.app:launch_gui"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/famsec"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "."]
+addopts = "-ra -q"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "N", "W"]
+ignore = [
+    "N802",  # Allow chemistry/IQA symbols like E_int, V_cl, V_xc in method/function names if needed
+    "N803",  # Allow chemistry symbols in argument names
+    "N806",  # Allow chemistry symbols in local variables (E_self, V_cl, G, H, etc.)
+    "N815",  # Allow chemistry field names in models
+]
+
+[tool.mypy]
+python_version = "3.11"
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = true
+ignore_missing_imports = true
