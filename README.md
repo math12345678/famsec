@@ -9,11 +9,11 @@ Standalone Python package, CLI, and PySide6 desktop application for **FAMSEC** (
 
 ## Quickstart
 
-### Option A — Windows Standalone Executable (No Python Required)
-1. Download **`FAMSEC-Windows.zip`** from the [Releases page](https://github.com/math12345678/famsec/releases/latest).
-2. Right-click `FAMSEC-Windows.zip` → **Extract All...** (e.g., to `C:\famsec`).
-3. Open the extracted `FAMSEC` folder and double-click **`FAMSEC.exe`**.
-   *(If Windows SmartScreen prompts on first launch, click **More info → Run anyway**.)*
+### Option A — Standalone App (No Python Required)
+- **Windows:** Download **`FAMSEC.exe`** from the [Releases page](https://github.com/math12345678/famsec/releases/latest) and double-click to launch.
+  *(If Windows SmartScreen prompts on first launch, click **More info → Run anyway**.)*
+- **macOS:** Download **`FAMSEC-macOS.dmg`** from the [Releases page](https://github.com/math12345678/famsec/releases/latest), open the `.dmg`, and drag **FAMSEC** into **Applications**.
+  *(On first launch for an unsigned app, right-click **FAMSEC** → **Open**.)*
 
 ### Option B — Windows from Source (`C:\famsec`)
 1. Install Python 3.11+ from https://www.python.org/downloads/ (check **"Add Python to PATH"**).
