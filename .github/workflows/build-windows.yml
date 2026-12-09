@@ -90,6 +90,9 @@ jobs:
 
       - name: Package FAMSEC-macOS.dmg
         run: |
+          xattr -cr dist/FAMSEC.app
+          codesign --force --deep --sign - dist/FAMSEC.app
+          codesign --verify --deep --strict dist/FAMSEC.app
           mkdir -p dmg_stage
           cp -R dist/FAMSEC.app dmg_stage/
           ln -s /Applications dmg_stage/Applications
