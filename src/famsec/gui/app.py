@@ -309,6 +309,30 @@ class FAMSECMainWindow(QMainWindow):
         )
         btn_excel_gen.clicked.connect(self._open_excel_generator)
 
+        app_inst = QApplication.instance()
+        base_pt = 11
+        if isinstance(app_inst, QApplication) and app_inst.font().pointSize() > 0:
+            base_pt = max(10, min(18, app_inst.font().pointSize()))
+
+        btn_font_dec = QPushButton("A-")
+        btn_font_dec.setFixedWidth(34)
+        btn_font_dec.setToolTip("Decrease interface text size.")
+        self.font_size_spin = QSpinBox()
+        self.font_size_spin.setRange(9, 22)
+        self.font_size_spin.setValue(base_pt)
+        self.font_size_spin.setSuffix(" pt")
+        self.font_size_spin.setToolTip("Adjust application font size for readability.")
+        self.font_size_spin.valueChanged.connect(self._apply_font_size)
+        btn_font_inc = QPushButton("A+")
+        btn_font_inc.setFixedWidth(34)
+        btn_font_inc.setToolTip("Increase interface text size.")
+        btn_font_dec.clicked.connect(
+            lambda: self.font_size_spin.setValue(self.font_size_spin.value() - 1)
+        )
+        btn_font_inc.clicked.connect(
+            lambda: self.font_size_spin.setValue(self.font_size_spin.value() + 1)
+        )
+
         self.alignment_label = QLabel("No states loaded")
         self.alignment_label.setStyleSheet("color: #555555; font-weight: 500;")
 
@@ -318,9 +342,26 @@ class FAMSECMainWindow(QMainWindow):
         layout.addWidget(self.mode_combo)
         layout.addWidget(self.btn_swap)
         layout.addWidget(btn_excel_gen)
+        layout.addWidget(QLabel("Font:"))
+        layout.addWidget(btn_font_dec)
+        layout.addWidget(self.font_size_spin)
+        layout.addWidget(btn_font_inc)
         layout.addStretch(1)
         layout.addWidget(self.alignment_label)
         return bar
+
+    def _apply_font_size(self, point_size: int) -> None:
+        """Scale the application font size and table row heights for readability."""
+        app = QApplication.instance()
+        if isinstance(app, QApplication):
+            font = app.font()
+            font.setPointSize(point_size)
+            app.setFont(font)
+        row_h = max(22, int(point_size * 2.4))
+        for tbl_name in ("frag_table", "scan_table", "xc_table", "atoms_table"):
+            tbl = getattr(self, tbl_name, None)
+            if isinstance(tbl, QTableWidget):
+                tbl.verticalHeader().setDefaultSectionSize(row_h)
 
     # ------------------------------------------------------------------
     # Tab 1: Fragment Analysis
@@ -1437,6 +1478,8 @@ class WorkbookGeneratorDialog(QDialog):
 
 def _configure_qt_plugins() -> None:
     """Ensure Qt locates bundled PySide6 platform plugins (e.g., cocoa on macOS)."""
+    if getattr(sys, "frozen", False):
+        return
     plugins_dir = Path(PySide6.__file__).resolve().parent / "Qt" / "plugins"
     platforms_dir = plugins_dir / "platforms"
     if sys.platform == "darwin" and platforms_dir.is_dir() and hasattr(os, "chflags"):

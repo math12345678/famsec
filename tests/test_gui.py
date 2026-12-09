@@ -71,9 +71,11 @@ def test_gui_demo_workflow_and_bidirectional_swap(qapp: QApplication) -> None:
         assert win.atoms_table.rowCount() == 8
         assert win.atoms_plot_pane.figure is not None
 
-        # Select All button
+        # Select All button & Font Size scaling control
         win._select_all_atoms()
         assert len(win._selected_labels()) == 8
+        win.font_size_spin.setValue(15)
+        assert qapp.font().pointSize() == 15
 
         # Bi-directional swap must negate mol-FAMSEC
         win.swap_states()

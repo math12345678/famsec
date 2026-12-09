@@ -7,12 +7,31 @@ Standalone Python package, CLI, and PySide6 desktop application for **FAMSEC** (
 2. Mitoraj, M. P.; Michalak, A.; Cukrowski, I. et al., *ChemPhysChem* **2020**, *21*, 494–502 (+ SI).
 3. Cukrowski, I., *WIREs Comput. Mol. Sci.* **2022**, *12*(3), e1579.
 
-## Quickstart (1-Command Install)
+## Quickstart
 
+### Option A — Windows Standalone Executable (No Python Required)
+1. Download **`FAMSEC-Windows.zip`** from the [Releases page](https://github.com/math12345678/famsec/releases/latest).
+2. Right-click `FAMSEC-Windows.zip` → **Extract All...** (e.g., to `C:\famsec`).
+3. Open the extracted `FAMSEC` folder and double-click **`FAMSEC.exe`**.
+   *(If Windows SmartScreen prompts on first launch, click **More info → Run anyway**.)*
+
+### Option B — Windows from Source (`C:\famsec`)
+1. Install Python 3.11+ from https://www.python.org/downloads/ (check **"Add Python to PATH"**).
+2. Extract the repository to `C:\famsec` and double-click **`install_and_run_windows.bat`**, **or** open Command Prompt:
+   ```cmd
+   cd C:\famsec
+   python -m venv .venv
+   .venv\Scripts\activate
+   pip install ".[gui]"
+   famsec-gui
+   ```
+
+### Option C — macOS / Linux from Source
 ```bash
 cd famsec
 python3 -m venv .venv && source .venv/bin/activate
 pip install ".[gui,dev]"
+famsec-gui
 ```
 
 *(With `uv`: `uv venv && uv pip install ".[gui,dev]"`.)*
