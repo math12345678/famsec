@@ -33,7 +33,7 @@ from famsec.units import (
     to_hartree,
 )
 
-__version__ = "0.1.0"
+__version__ = "0.1.2"
 
 __all__ = [
     "AIMAllParser",

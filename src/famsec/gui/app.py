@@ -18,7 +18,7 @@ import numpy as np
 import PySide6
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
-from PySide6.QtCore import QCoreApplication, Qt
+from PySide6.QtCore import QCoreApplication, Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMainWindow,
     QMessageBox,
+    QProgressDialog,
     QPushButton,
     QSpinBox,
     QSplitter,
@@ -45,6 +46,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from famsec import __version__
 from famsec.core.engine import FAMSECEngine, RequestedMode
 from famsec.core.interactions import InteractionClassificationReport, classify_interactions
 from famsec.core.profile import ProfileResult, analyze_pathway
@@ -59,6 +61,7 @@ from famsec.export.workbook import export_famsec_workbook
 from famsec.io.base import load_molecule
 from famsec.models import AtomIQA, FAMSECError, FragmentResult, MoleculeIQA, ScanResult
 from famsec.units import EnergyUnit, from_hartree
+from famsec.updater import ReleaseInfo, apply_update_and_relaunch, check_for_update
 from famsec.viz.plots import (
     plot_atom_friendliness,
     plot_delta_e_int_heatmap,
@@ -192,12 +195,52 @@ class _PlotPane(QWidget):
         self._canvas.draw()
 
 
+class _UpdateCheckThread(QThread):
+    """Background GitHub Releases check so the GUI never blocks."""
+
+    finished_check = Signal(object, str, bool)  # (ReleaseInfo | None, error_msg, interactive)
+
+    def __init__(self, *, interactive: bool, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._interactive = interactive
+
+    def run(self) -> None:
+        try:
+            rel = check_for_update()
+            self.finished_check.emit(rel, "", self._interactive)
+        except Exception as exc:  # noqa: BLE001
+            self.finished_check.emit(None, str(exc), self._interactive)
+
+
+class _UpdateInstallThread(QThread):
+    """Background downloader & installer for 1-click self-update."""
+
+    progress = Signal(int, int)
+    done = Signal(str, str)  # (status, error_msg)
+
+    def __init__(self, release: ReleaseInfo, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._release = release
+
+    def run(self) -> None:
+        try:
+            status = apply_update_and_relaunch(
+                self._release,
+                progress_cb=lambda d, t: self.progress.emit(d, t),
+            )
+            self.done.emit(status, "")
+        except Exception as exc:  # noqa: BLE001
+            self.done.emit("", str(exc))
+
+
 class FAMSECMainWindow(QMainWindow):
     """Main desktop window for FAMSEC IQA analysis."""
 
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("FAMSEC — Fragment Attributed Molecular System Energy Change")
+        self.setWindowTitle(
+            f"FAMSEC v{__version__} — Fragment Attributed Molecular System Energy Change"
+        )
         self.resize(1220, 800)
 
         self.ref_mol: MoleculeIQA | None = None
@@ -208,6 +251,9 @@ class FAMSECMainWindow(QMainWindow):
         self.last_xc_report: InteractionClassificationReport | None = None
         self.last_profile_result: ProfileResult | None = None
         self.pathway_states: list[tuple[str, MoleculeIQA]] = []
+        self._update_check_thread: _UpdateCheckThread | None = None
+        self._update_install_thread: _UpdateInstallThread | None = None
+        self._update_progress_dlg: QProgressDialog | None = None
 
         root = QWidget(self)
         self.setCentralWidget(root)
@@ -228,6 +274,8 @@ class FAMSECMainWindow(QMainWindow):
         main_layout.addWidget(self.tabs, stretch=1)
 
         self.statusBar().showMessage("Load Reference & Final IQA files (or click Load Demo).")
+        if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+            QTimer.singleShot(1500, lambda: self.check_for_updates(interactive=False))
 
     # ------------------------------------------------------------------
     # Top bars
@@ -333,6 +381,12 @@ class FAMSECMainWindow(QMainWindow):
             lambda: self.font_size_spin.setValue(self.font_size_spin.value() + 1)
         )
 
+        btn_check_update = QPushButton("Check Updates")
+        btn_check_update.setToolTip(
+            f"Check GitHub Releases for a newer version of FAMSEC (current: v{__version__})."
+        )
+        btn_check_update.clicked.connect(lambda: self.check_for_updates(interactive=True))
+
         self.alignment_label = QLabel("No states loaded")
         self.alignment_label.setStyleSheet("color: #555555; font-weight: 500;")
 
@@ -346,9 +400,103 @@ class FAMSECMainWindow(QMainWindow):
         layout.addWidget(btn_font_dec)
         layout.addWidget(self.font_size_spin)
         layout.addWidget(btn_font_inc)
+        layout.addWidget(btn_check_update)
         layout.addStretch(1)
         layout.addWidget(self.alignment_label)
         return bar
+
+    def check_for_updates(self, *, interactive: bool = False) -> None:
+        """Check GitHub Releases in the background and offer 1-click self-update."""
+        if self._update_check_thread is not None and self._update_check_thread.isRunning():
+            return
+        if interactive:
+            self.statusBar().showMessage("Checking GitHub for FAMSEC updates...")
+        t = _UpdateCheckThread(interactive=interactive, parent=self)
+        t.finished_check.connect(self._on_update_check_finished)
+        self._update_check_thread = t
+        t.start()
+
+    def _on_update_check_finished(
+        self, release: ReleaseInfo | None, error_msg: str, interactive: bool
+    ) -> None:
+        if error_msg:
+            if interactive:
+                QMessageBox.warning(
+                    self,
+                    "Update Check Failed",
+                    f"Could not reach GitHub Releases:\n{error_msg}",
+                )
+            return
+        if release is None:
+            if interactive:
+                QMessageBox.information(
+                    self,
+                    "Up to Date",
+                    f"You are already running the latest version of FAMSEC (v{__version__}).",
+                )
+                self.statusBar().showMessage(f"FAMSEC v{__version__} is up to date.")
+            return
+
+        reply = QMessageBox.question(
+            self,
+            "Update Available",
+            f"FAMSEC v{release.version} is available (you currently have v{__version__}).\n\n"
+            "Download and install the update automatically now?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        dlg = QProgressDialog(
+            f"Downloading FAMSEC v{release.version}...", "", 0, 100, self
+        )
+        dlg.setWindowTitle("Updating FAMSEC")
+        dlg.setCancelButton(None)
+        dlg.setWindowModality(Qt.WindowModality.ApplicationModal)
+        dlg.setMinimumDuration(0)
+        dlg.setValue(0)
+        self._update_progress_dlg = dlg
+
+        inst = _UpdateInstallThread(release, parent=self)
+        inst.progress.connect(self._on_update_progress)
+        inst.done.connect(self._on_update_install_done)
+        self._update_install_thread = inst
+        inst.start()
+
+    def _on_update_progress(self, done: int, total: int) -> None:
+        if self._update_progress_dlg is None:
+            return
+        if total > 0:
+            pct = min(100, int(done * 100 / total))
+            mb_done = done / (1024 * 1024)
+            mb_tot = total / (1024 * 1024)
+            self._update_progress_dlg.setLabelText(
+                f"Downloading update... {mb_done:.1f} / {mb_tot:.1f} MB"
+            )
+            self._update_progress_dlg.setValue(pct)
+        else:
+            self._update_progress_dlg.setRange(0, 0)
+
+    def _on_update_install_done(self, status: str, error_msg: str) -> None:
+        if self._update_progress_dlg is not None:
+            self._update_progress_dlg.close()
+            self._update_progress_dlg = None
+        if error_msg:
+            QMessageBox.critical(
+                self,
+                "Update Error",
+                f"Automatic update failed:\n{error_msg}",
+            )
+            return
+        if status == "relaunch":
+            QApplication.quit()
+        else:
+            QMessageBox.information(
+                self,
+                "Update Installed",
+                "FAMSEC has been upgraded. Please restart the application to use the new version.",
+            )
 
     def _apply_font_size(self, point_size: int) -> None:
         """Scale the application font size and table row heights for readability."""
