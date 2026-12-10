@@ -18,7 +18,15 @@ import numpy as np
 import PySide6
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
-from PySide6.QtCore import QCoreApplication, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import (
+    QCoreApplication,
+    Qt,
+    QThread,
+    QTimer,
+    QtMsgType,
+    Signal,
+    qInstallMessageHandler,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -1646,19 +1654,38 @@ def _configure_qt_plugins() -> None:
         os.environ.setdefault("QT_QPA_PLATFORM_PLUGIN_PATH", str(platforms_dir))
 
 
+def _install_qt_fatal_handler() -> None:
+    """Capture Qt C++ fatal messages before Qt aborts so Windows never fails silently."""
+
+    def _handler(msg_type: QtMsgType, _context: object, message: str) -> None:
+        if msg_type == QtMsgType.QtFatalMsg:
+            from famsec.gui.launcher import _show_native_error, _write_crash_log
+
+            log_path = _write_crash_log(f"Qt Fatal Error:\n{message}\n")
+            loc = f"\n\nLog saved to:\n{log_path}" if log_path else ""
+            _show_native_error("FAMSEC Qt Startup Error", f"{message}{loc}")
+
+    qInstallMessageHandler(_handler)
+
+
 def launch_gui() -> None:
     """Entry point for the ``famsec-gui`` desktop application."""
-    smoke = "--smoke-test" in sys.argv
-    if smoke:
+    smoke_offscreen = "--smoke-test" in sys.argv
+    smoke_gui = "--smoke-test-gui" in sys.argv
+    if smoke_offscreen:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     _configure_qt_plugins()
+    _install_qt_fatal_handler()
     app = QApplication.instance() or QApplication(sys.argv)
     window = FAMSECMainWindow()
-    if smoke:
+    if smoke_offscreen or smoke_gui:
         window.load_demo_states()
         assert window.engine is not None
         window.run_combinatorial_scan()
         assert window.last_scan_result is not None
+        if smoke_gui:
+            window.show()
+            app.processEvents()
         window.close()
         return
     window.show()

@@ -44,17 +44,31 @@ jobs:
             --hidden-import openpyxl `
             --exclude-module tkinter `
             src/famsec/gui/launcher.py
+          @'
+          @echo off
+          cd /d "%~dp0"
+          set QT_DEBUG_PLUGINS=1
+          echo Launching FAMSEC (diagnostic mode)...
+          FAMSEC.exe
+          echo.
+          echo Exit code: %ERRORLEVEL%
+          if exist FAMSEC_crash.log (
+              echo --- FAMSEC_crash.log ---
+              type FAMSEC_crash.log
+          )
+          pause
+          '@ | Set-Content -Path "dist\FAMSEC\FAMSEC_debug.bat" -Encoding ASCII
           Compress-Archive -Path dist/FAMSEC -DestinationPath FAMSEC-Windows-Portable.zip -Force
 
-      - name: Smoke-test Portable FAMSEC.exe on Windows
+      - name: Smoke-test Portable FAMSEC.exe with REAL Windows qwindows.dll GUI
         shell: pwsh
         run: |
-          $p = Start-Process -FilePath "dist\FAMSEC\FAMSEC.exe" -ArgumentList "--smoke-test" -Wait -PassThru
+          $p = Start-Process -FilePath "dist\FAMSEC\FAMSEC.exe" -ArgumentList "--smoke-test-gui" -Wait -PassThru
           if ($p.ExitCode -ne 0) {
             if (Test-Path "dist\FAMSEC\FAMSEC_crash.log") { Get-Content "dist\FAMSEC\FAMSEC_crash.log" }
             exit $p.ExitCode
           }
-          Write-Host "Portable FAMSEC.exe --smoke-test PASSED (exit 0)"
+          Write-Host "Portable FAMSEC.exe --smoke-test-gui (REAL qwindows.dll) PASSED (exit 0)"
 
       - name: Build single-file Windows FAMSEC.exe
         shell: pwsh
@@ -71,32 +85,24 @@ jobs:
             --exclude-module tkinter `
             src/famsec/gui/launcher.py
 
-      - name: Smoke-test single-file FAMSEC.exe on Windows
+      - name: Smoke-test single-file FAMSEC.exe with REAL Windows qwindows.dll GUI
         shell: pwsh
         run: |
-          $p = Start-Process -FilePath "dist_onefile\FAMSEC.exe" -ArgumentList "--smoke-test" -Wait -PassThru
+          $p = Start-Process -FilePath "dist_onefile\FAMSEC.exe" -ArgumentList "--smoke-test-gui" -Wait -PassThru
           if ($p.ExitCode -ne 0) {
             if (Test-Path "dist_onefile\FAMSEC_crash.log") { Get-Content "dist_onefile\FAMSEC_crash.log" }
             exit $p.ExitCode
           }
-          Write-Host "Single-file FAMSEC.exe --smoke-test PASSED (exit 0)"
+          Write-Host "Single-file FAMSEC.exe --smoke-test-gui (REAL qwindows.dll) PASSED (exit 0)"
+          Copy-Item -Path "dist_onefile\FAMSEC.exe" -Destination "FAMSEC.exe" -Force
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
           name: FAMSEC-Windows
           path: |
-            dist_onefile/FAMSEC.exe
+            FAMSEC.exe
             FAMSEC-Windows-Portable.zip
-
-      - name: Publish Windows assets to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            dist_onefile/FAMSEC.exe
-            FAMSEC-Windows-Portable.zip
-          generate_release_notes: true
 
   build-macos:
     runs-on: macos-latest
@@ -149,9 +155,22 @@ jobs:
           name: FAMSEC-macOS-dmg
           path: FAMSEC-macOS.dmg
 
-      - name: Publish macOS .dmg to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release_assets
+          merge-multiple: true
+
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: FAMSEC-macOS.dmg
+          files: |
+            release_assets/FAMSEC.exe
+            release_assets/FAMSEC-Windows-Portable.zip
+            release_assets/FAMSEC-macOS.dmg
           generate_release_notes: true
