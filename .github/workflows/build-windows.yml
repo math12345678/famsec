@@ -1,4 +1,4 @@
-name: Build Windows (.exe) & macOS (.dmg) Releases
+name: Build Windows (.exe & Portable .zip) & macOS (.dmg) Releases
 
 on:
   push:
@@ -32,28 +32,70 @@ jobs:
         run: |
           pytest -v
 
-      - name: Build single-file Windows FAMSEC.exe
+      - name: Build Portable Windows folder (zero %TEMP% unpacking)
+        shell: pwsh
         run: |
-          pyinstaller --noconfirm --clean --onefile --windowed --name FAMSEC `
+          pyinstaller --noconfirm --clean --onedir --windowed --name FAMSEC `
             --paths src `
             --collect-submodules famsec `
+            --collect-data matplotlib `
+            --collect-all pydantic_core `
             --hidden-import matplotlib.backends.backend_qtagg `
             --hidden-import openpyxl `
             --exclude-module tkinter `
-            src/famsec/gui/app.py
-        shell: pwsh
+            src/famsec/gui/launcher.py
+          Compress-Archive -Path dist/FAMSEC -DestinationPath FAMSEC-Windows-Portable.zip -Force
 
-      - name: Upload Windows .exe artifact
+      - name: Smoke-test Portable FAMSEC.exe on Windows
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "dist\FAMSEC\FAMSEC.exe" -ArgumentList "--smoke-test" -Wait -PassThru
+          if ($p.ExitCode -ne 0) {
+            if (Test-Path "dist\FAMSEC\FAMSEC_crash.log") { Get-Content "dist\FAMSEC\FAMSEC_crash.log" }
+            exit $p.ExitCode
+          }
+          Write-Host "Portable FAMSEC.exe --smoke-test PASSED (exit 0)"
+
+      - name: Build single-file Windows FAMSEC.exe
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --clean --onefile --windowed --name FAMSEC `
+            --distpath dist_onefile `
+            --workpath build_onefile `
+            --paths src `
+            --collect-submodules famsec `
+            --collect-data matplotlib `
+            --collect-all pydantic_core `
+            --hidden-import matplotlib.backends.backend_qtagg `
+            --hidden-import openpyxl `
+            --exclude-module tkinter `
+            src/famsec/gui/launcher.py
+
+      - name: Smoke-test single-file FAMSEC.exe on Windows
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "dist_onefile\FAMSEC.exe" -ArgumentList "--smoke-test" -Wait -PassThru
+          if ($p.ExitCode -ne 0) {
+            if (Test-Path "dist_onefile\FAMSEC_crash.log") { Get-Content "dist_onefile\FAMSEC_crash.log" }
+            exit $p.ExitCode
+          }
+          Write-Host "Single-file FAMSEC.exe --smoke-test PASSED (exit 0)"
+
+      - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: FAMSEC-Windows-exe
-          path: dist/FAMSEC.exe
+          name: FAMSEC-Windows
+          path: |
+            dist_onefile/FAMSEC.exe
+            FAMSEC-Windows-Portable.zip
 
-      - name: Publish Windows .exe to GitHub Release
+      - name: Publish Windows assets to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/FAMSEC.exe
+          files: |
+            dist_onefile/FAMSEC.exe
+            FAMSEC-Windows-Portable.zip
           generate_release_notes: true
 
   build-macos:
@@ -83,16 +125,19 @@ jobs:
           pyinstaller --noconfirm --clean --onedir --windowed --name FAMSEC \
             --paths src \
             --collect-submodules famsec \
+            --collect-data matplotlib \
+            --collect-all pydantic_core \
             --hidden-import matplotlib.backends.backend_qtagg \
             --hidden-import openpyxl \
             --exclude-module tkinter \
-            src/famsec/gui/app.py
+            src/famsec/gui/launcher.py
 
-      - name: Package FAMSEC-macOS.dmg
+      - name: Sign, smoke-test, and package FAMSEC-macOS.dmg
         run: |
           xattr -cr dist/FAMSEC.app
           codesign --force --deep --sign - dist/FAMSEC.app
           codesign --verify --deep --strict dist/FAMSEC.app
+          dist/FAMSEC.app/Contents/MacOS/FAMSEC --smoke-test
           mkdir -p dmg_stage
           cp -R dist/FAMSEC.app dmg_stage/
           ln -s /Applications dmg_stage/Applications

@@ -1648,9 +1648,19 @@ def _configure_qt_plugins() -> None:
 
 def launch_gui() -> None:
     """Entry point for the ``famsec-gui`` desktop application."""
+    smoke = "--smoke-test" in sys.argv
+    if smoke:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     _configure_qt_plugins()
     app = QApplication.instance() or QApplication(sys.argv)
     window = FAMSECMainWindow()
+    if smoke:
+        window.load_demo_states()
+        assert window.engine is not None
+        window.run_combinatorial_scan()
+        assert window.last_scan_result is not None
+        window.close()
+        return
     window.show()
     sys.exit(app.exec())
 

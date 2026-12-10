@@ -11,7 +11,7 @@ hiddenimports = [
 ]
 
 a = Analysis(
-    ["../src/famsec/gui/app.py"],
+    ["../src/famsec/gui/launcher.py"],
     pathex=["../src"],
     binaries=[],
     datas=[],
