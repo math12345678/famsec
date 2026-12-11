@@ -7,6 +7,7 @@ figure rendering to ``famsec.viz``.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import stat
 import sys
@@ -14,7 +15,6 @@ from pathlib import Path
 from typing import cast
 
 import matplotlib.pyplot as plt
-import numpy as np
 import PySide6
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
@@ -59,6 +59,7 @@ from famsec.core.engine import FAMSECEngine, RequestedMode
 from famsec.core.interactions import InteractionClassificationReport, classify_interactions
 from famsec.core.profile import ProfileResult, analyze_pathway
 from famsec.core.scanner import FAMSECScanner
+from famsec.demo import build_demo_states as _build_demo_states
 from famsec.export.formula_workbook import (
     WorkbookMode,
     generate_formula_workbook,
@@ -66,8 +67,15 @@ from famsec.export.formula_workbook import (
 )
 from famsec.export.tables import export_fragment_result, export_scan_result
 from famsec.export.workbook import export_famsec_workbook
+from famsec.gui.startup import (
+    StartupLog,
+    apply_safe_qt_rendering_defaults,
+    show_native_error,
+    write_crash_log,
+)
+from famsec.gui.startup import checkpoint as startup_checkpoint
 from famsec.io.base import load_molecule
-from famsec.models import AtomIQA, FAMSECError, FragmentResult, MoleculeIQA, ScanResult
+from famsec.models import FAMSECError, FragmentResult, MoleculeIQA, ScanResult
 from famsec.units import EnergyUnit, from_hartree
 from famsec.updater import ReleaseInfo, apply_update_and_relaunch, check_for_update
 from famsec.viz.plots import (
@@ -77,58 +85,6 @@ from famsec.viz.plots import (
     plot_pathway_profile,
     plot_xc_classification_summary,
 )
-
-
-def _build_demo_states() -> tuple[MoleculeIQA, MoleculeIQA]:
-    """Create a realistic 8-atom synthetic (ref, fin) demo system for one-click exploration."""
-    labels = ["O1", "C2", "C3", "N4", "H5", "H6", "H7", "H8"]
-
-    def _state(name: str, seed: int, hbond_boost: float) -> MoleculeIQA:
-        rng = np.random.default_rng(seed)
-        v_cl_raw = rng.normal(0.0, 0.05, size=(8, 8))
-        v_cl = 0.5 * (v_cl_raw + v_cl_raw.T)
-        np.fill_diagonal(v_cl, 0.0)
-
-        v_xc_raw = -np.abs(rng.normal(0.0, 0.02, size=(8, 8)))
-        v_xc = 0.5 * (v_xc_raw + v_xc_raw.T)
-        np.fill_diagonal(v_xc, 0.0)
-
-        # Simulate formation of an intramolecular O1...H5 hydrogen bond in fin state
-        v_cl[0, 4] = v_cl[4, 0] = -0.02 + hbond_boost * (-0.065)
-        v_xc[0, 4] = v_xc[4, 0] = -0.005 + hbond_boost * (-0.015)
-
-        e_int = v_cl + v_xc
-        e_self_base = np.array([-74.8, -37.6, -37.6, -54.2, -0.36, -0.45, -0.45, -0.45])
-        e_self = e_self_base + hbond_boost * np.array(
-            [0.014, -0.003, 0.002, 0.004, 0.016, -0.001, 0.001, 0.000]
-        )
-        e_int_half = 0.5 * np.sum(e_int, axis=1)
-        e_add = e_self + e_int_half
-        pops = np.array([9.1, 5.8, 6.0, 7.6, 0.44, 0.98, 0.99, 0.99]) + hbond_boost * np.array(
-            [0.03, -0.01, 0.0, 0.01, -0.03, 0.0, 0.0, 0.0]
-        )
-        atoms = [
-            AtomIQA(
-                index=i,
-                label=labels[i],
-                e_self=float(e_self[i]),
-                e_add=float(e_add[i]),
-                e_int_half_sum=float(e_int_half[i]),
-                population=float(pops[i]),
-            )
-            for i in range(8)
-        ]
-        return MoleculeIQA(
-            name=name,
-            atoms=atoms,
-            e_int_matrix=e_int,
-            v_cl_matrix=v_cl,
-            v_xc_matrix=v_xc,
-        )
-
-    return _state("open_ref", seed=100, hbond_boost=0.0), _state(
-        "hbonded_fin", seed=100, hbond_boost=1.0
-    )
 
 
 class _NumericTableItem(QTableWidgetItem):
@@ -1655,41 +1611,64 @@ def _configure_qt_plugins() -> None:
 
 
 def _install_qt_fatal_handler() -> None:
-    """Capture Qt C++ fatal messages before Qt aborts so Windows never fails silently."""
+    """Route Qt C++ messages to the startup log; report fatal ones before Qt aborts."""
+    verbose = os.environ.get("FAMSEC_DEBUG") == "1"
 
     def _handler(msg_type: QtMsgType, _context: object, message: str) -> None:
         if msg_type == QtMsgType.QtFatalMsg:
-            from famsec.gui.launcher import _show_native_error, _write_crash_log
-
-            log_path = _write_crash_log(f"Qt Fatal Error:\n{message}\n")
+            startup_checkpoint(f"QT FATAL: {message}")
+            log_path = write_crash_log(f"Qt Fatal Error:\n{message}\n")
             loc = f"\n\nLog saved to:\n{log_path}" if log_path else ""
-            _show_native_error("FAMSEC Qt Startup Error", f"{message}{loc}")
+            show_native_error("FAMSEC Qt Startup Error", f"{message}{loc}")
+        elif verbose or msg_type in (QtMsgType.QtWarningMsg, QtMsgType.QtCriticalMsg):
+            startup_checkpoint(f"qt[{msg_type.name}] {message}")
 
     qInstallMessageHandler(_handler)
 
 
-def launch_gui() -> None:
-    """Entry point for the ``famsec-gui`` desktop application."""
+def _null_stage(_name: str) -> contextlib.AbstractContextManager[None]:
+    return contextlib.nullcontext()
+
+
+def launch_gui(checkpoint: StartupLog | None = None) -> None:
+    """Entry point for the ``famsec-gui`` desktop application.
+
+    ``checkpoint`` is the frozen launcher's :class:`StartupLog`; each Qt start-up
+    stage (``7:QApplication``, ``8:MainWindow``, ``9:show``, ``10:event-loop``) is
+    then written to ``FAMSEC_startup.log`` with flush + fsync before it runs.
+    """
+    stage = checkpoint.stage if checkpoint is not None else _null_stage
     smoke_offscreen = "--smoke-test" in sys.argv
     smoke_gui = "--smoke-test-gui" in sys.argv
     if smoke_offscreen:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    if apply_safe_qt_rendering_defaults() and QApplication.instance() is None:
+        QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_UseSoftwareOpenGL, True)
     _configure_qt_plugins()
     _install_qt_fatal_handler()
-    app = QApplication.instance() or QApplication(sys.argv)
-    window = FAMSECMainWindow()
+    with stage("7:QApplication"):
+        app = QApplication.instance() or QApplication(sys.argv)
+    with stage("8:MainWindow"):
+        window = FAMSECMainWindow()
     if smoke_offscreen or smoke_gui:
-        window.load_demo_states()
-        assert window.engine is not None
-        window.run_combinatorial_scan()
-        assert window.last_scan_result is not None
+        with stage("8.1:smoke-demo-scan"):
+            window.load_demo_states()
+            assert window.engine is not None
+            window.run_combinatorial_scan()
+            assert window.last_scan_result is not None
         if smoke_gui:
-            window.show()
-            app.processEvents()
+            with stage("9:show"):
+                window.show()
+                app.processEvents()
         window.close()
         return
-    window.show()
-    sys.exit(app.exec())
+    with stage("9:show"):
+        window.show()
+        app.processEvents()
+    startup_checkpoint("BEGIN 10:event-loop")
+    rc = app.exec()
+    startup_checkpoint(f"OK    10:event-loop (exit {rc})")
+    sys.exit(rc)
 
 
 if __name__ == "__main__":

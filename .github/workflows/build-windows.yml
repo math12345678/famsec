@@ -1,4 +1,9 @@
-name: Build Windows (.exe & Portable .zip) & macOS (.dmg) Releases
+name: Build Windows (.exe, Portable .zip, FAMSEC Lite) & macOS (.dmg) Releases
+
+# Windows artifacts are published to the GitHub Release as soon as build-windows
+# passes (publish-windows needs ONLY build-windows). macOS builds in parallel and
+# attaches its .dmg to the same release afterwards, so a queued/slow macOS runner
+# can never delay or block the Windows downloads.
 
 on:
   push:
@@ -9,9 +14,16 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-windows:
     runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: "1"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -24,88 +36,146 @@ jobs:
       - name: Install famsec, GUI dependencies, and PyInstaller
         run: |
           python -m pip install --upgrade pip
-          pip install ".[gui,dev]" pyinstaller
+          pip install ".[gui,dev]" pyinstaller pefile
+
+      - name: Verify pinned PySide6 6.7.3 (Windows-stable Qt)
+        run: |
+          python -c "import PySide6, sys; print('PySide6', PySide6.__version__); sys.exit(0 if PySide6.__version__.startswith('6.7.3') else 1)"
+
+      - name: Lint (ruff)
+        run: ruff check src tests scripts
 
       - name: Run unit test suite
         env:
           QT_QPA_PLATFORM: offscreen
-        run: |
-          pytest -v
+        run: pytest -v
 
-      - name: Build Portable Windows folder (zero %TEMP% unpacking)
+      - name: Run stress test suite
+        run: python scripts/stress_test.py
+
+      - name: Build Portable one-dir bundle (FAMSEC.exe + FAMSEC_console.exe, no UPX)
         shell: pwsh
         run: |
-          pyinstaller --noconfirm --clean --onedir --windowed --name FAMSEC `
-            --paths src `
-            --collect-submodules famsec `
-            --collect-data matplotlib `
-            --collect-all pydantic_core `
-            --hidden-import matplotlib.backends.backend_qtagg `
-            --hidden-import openpyxl `
-            --exclude-module tkinter `
-            src/famsec/gui/launcher.py
-          @'
-          @echo off
-          cd /d "%~dp0"
-          set QT_DEBUG_PLUGINS=1
-          echo Launching FAMSEC (diagnostic mode)...
-          FAMSEC.exe
-          echo.
-          echo Exit code: %ERRORLEVEL%
-          if exist FAMSEC_crash.log (
-              echo --- FAMSEC_crash.log ---
-              type FAMSEC_crash.log
-          )
-          pause
-          '@ | Set-Content -Path "dist\FAMSEC\FAMSEC_debug.bat" -Encoding ASCII
-          Compress-Archive -Path dist/FAMSEC -DestinationPath FAMSEC-Windows-Portable.zip -Force
+          pyinstaller --noconfirm --clean packaging/famsec.spec
+          Copy-Item packaging/FAMSEC_debug.bat dist/FAMSEC/FAMSEC_debug.bat
+
+      - name: Audit bundle (single MSVC runtime, no UPX)
+        run: python scripts/verify_windows_bundle.py dist/FAMSEC --expect-exe FAMSEC.exe --expect-exe FAMSEC_console.exe --expect-exe FAMSEC_debug.bat
 
       - name: Smoke-test Portable FAMSEC.exe with REAL Windows qwindows.dll GUI
         shell: pwsh
         run: |
           $p = Start-Process -FilePath "dist\FAMSEC\FAMSEC.exe" -ArgumentList "--smoke-test-gui" -Wait -PassThru
+          $log = Get-Content "dist\FAMSEC\FAMSEC_startup.log" -Raw
+          Write-Host $log
           if ($p.ExitCode -ne 0) {
             if (Test-Path "dist\FAMSEC\FAMSEC_crash.log") { Get-Content "dist\FAMSEC\FAMSEC_crash.log" }
-            exit $p.ExitCode
+            throw "FAMSEC.exe --smoke-test-gui exited with $($p.ExitCode)"
           }
-          Write-Host "Portable FAMSEC.exe --smoke-test-gui (REAL qwindows.dll) PASSED (exit 0)"
+          foreach ($stage in @("OK    6.2:PySide6.QtCore", "OK    7:QApplication", "OK    8:MainWindow", "OK    9:show", "EXIT  clean")) {
+            if (-not $log.Contains($stage)) { throw "Missing checkpoint '$stage' in FAMSEC_startup.log" }
+          }
+          if ($log -notmatch '(?i)\+ DLL .*\\platforms\\qwindows\.dll') { throw "Real qwindows.dll platform plugin was not loaded" }
+          if ($log -match '(?i)\+ DLL .*\\system32\\msvcp140\.dll') { throw "System32 MSVCP140.dll was loaded instead of the bundled runtime" }
+          if ($log -notmatch '(?i)\+ DLL .*\\_internal\\msvcp140\.dll') { throw "Bundled _internal\MSVCP140.dll was not the loaded runtime" }
+          Write-Host "Portable FAMSEC.exe --smoke-test-gui (REAL qwindows.dll, bundled MSVC runtime) PASSED"
 
-      - name: Build single-file Windows FAMSEC.exe
+      - name: Smoke-test FAMSEC_console.exe (console diagnostics build)
         shell: pwsh
         run: |
-          pyinstaller --noconfirm --clean --onefile --windowed --name FAMSEC `
-            --distpath dist_onefile `
-            --workpath build_onefile `
-            --paths src `
-            --collect-submodules famsec `
-            --collect-data matplotlib `
-            --collect-all pydantic_core `
-            --hidden-import matplotlib.backends.backend_qtagg `
-            --hidden-import openpyxl `
-            --exclude-module tkinter `
-            src/famsec/gui/launcher.py
+          & "dist\FAMSEC\FAMSEC_console.exe" --smoke-test
+          if ($LASTEXITCODE -ne 0) { throw "FAMSEC_console.exe --smoke-test exited with $LASTEXITCODE" }
+          Write-Host "FAMSEC_console.exe --smoke-test PASSED"
+
+      - name: Build FAMSEC_Lite.exe (single file, zero Qt6/OpenGL/shiboken6)
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --clean --distpath dist_lite --workpath build_lite packaging/famsec_lite.spec
+
+      - name: Smoke-test FAMSEC_Lite.exe (Classic/REP/Full/k=4 workbooks + Tk window)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "dist_lite\FAMSEC_Lite.exe" -ArgumentList "--smoke-test" -Wait -PassThru
+          $log = Get-Content "dist_lite\FAMSEC_Lite_startup.log" -Raw
+          Write-Host $log
+          if ($p.ExitCode -ne 0) { throw "FAMSEC_Lite.exe --smoke-test exited with $($p.ExitCode)" }
+          if (-not $log.Contains("smoke-test passed")) { throw "FAMSEC_Lite smoke test did not complete" }
+          if ($log -match '(?i)\+ DLL .*(qt6|shiboken6|pyside6|opengl32sw|qwindows)') { throw "FAMSEC_Lite loaded a Qt/OpenGL DLL" }
+          Write-Host "FAMSEC_Lite.exe --smoke-test PASSED (zero Qt DLLs)"
+
+      - name: Package Portable zip (FAMSEC.exe, FAMSEC_console.exe, FAMSEC_Lite.exe, FAMSEC_debug.bat)
+        shell: pwsh
+        run: |
+          Remove-Item -Force -ErrorAction SilentlyContinue dist\FAMSEC\FAMSEC_*.log
+          Copy-Item dist_lite\FAMSEC_Lite.exe dist\FAMSEC\FAMSEC_Lite.exe
+          Compress-Archive -Path dist/FAMSEC -DestinationPath FAMSEC-Windows-Portable.zip -Force
+
+      - name: Build single-file FAMSEC.exe (no UPX, deduplicated MSVC runtime)
+        shell: pwsh
+        run: |
+          $env:FAMSEC_ONEFILE = "1"
+          pyinstaller --noconfirm --clean --distpath dist_onefile --workpath build_onefile packaging/famsec.spec
 
       - name: Smoke-test single-file FAMSEC.exe with REAL Windows qwindows.dll GUI
         shell: pwsh
         run: |
           $p = Start-Process -FilePath "dist_onefile\FAMSEC.exe" -ArgumentList "--smoke-test-gui" -Wait -PassThru
+          $log = Get-Content "dist_onefile\FAMSEC_startup.log" -Raw
+          Write-Host $log
           if ($p.ExitCode -ne 0) {
             if (Test-Path "dist_onefile\FAMSEC_crash.log") { Get-Content "dist_onefile\FAMSEC_crash.log" }
-            exit $p.ExitCode
+            throw "single-file FAMSEC.exe --smoke-test-gui exited with $($p.ExitCode)"
           }
-          Write-Host "Single-file FAMSEC.exe --smoke-test-gui (REAL qwindows.dll) PASSED (exit 0)"
-          Copy-Item -Path "dist_onefile\FAMSEC.exe" -Destination "FAMSEC.exe" -Force
+          if (-not $log.Contains("OK    8:MainWindow")) { throw "Missing 8:MainWindow checkpoint" }
+          if ($log -match '(?i)\+ DLL .*\\system32\\msvcp140\.dll') { throw "System32 MSVCP140.dll was loaded" }
+          Write-Host "Single-file FAMSEC.exe --smoke-test-gui (REAL qwindows.dll) PASSED"
+
+      - name: Stage Windows release assets + SHA-256 checksums
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force release_windows | Out-Null
+          Copy-Item dist_onefile\FAMSEC.exe release_windows\FAMSEC.exe
+          Copy-Item dist_lite\FAMSEC_Lite.exe release_windows\FAMSEC_Lite.exe
+          Copy-Item FAMSEC-Windows-Portable.zip release_windows\FAMSEC-Windows-Portable.zip
+          Copy-Item packaging\FAMSEC_debug.bat release_windows\FAMSEC_debug.bat
+          Get-ChildItem release_windows -File | Get-FileHash -Algorithm SHA256 |
+            ForEach-Object { "{0}  {1}" -f $_.Hash.ToLower(), (Split-Path $_.Path -Leaf) } |
+            Set-Content release_windows\SHA256SUMS-Windows.txt -Encoding ascii
+          Get-Content release_windows\SHA256SUMS-Windows.txt
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
           name: FAMSEC-Windows
-          path: |
-            FAMSEC.exe
-            FAMSEC-Windows-Portable.zip
+          path: release_windows/*
+          if-no-files-found: error
+
+  publish-windows:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: FAMSEC-Windows
+          path: release_assets
+
+      - name: Publish Windows assets to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release_assets/FAMSEC.exe
+            release_assets/FAMSEC_Lite.exe
+            release_assets/FAMSEC-Windows-Portable.zip
+            release_assets/FAMSEC_debug.bat
+            release_assets/SHA256SUMS-Windows.txt
+          fail_on_unmatched_files: true
+          generate_release_notes: true
 
   build-macos:
     runs-on: macos-latest
+    timeout-minutes: 90
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -123,20 +193,10 @@ jobs:
       - name: Run unit test suite
         env:
           QT_QPA_PLATFORM: offscreen
-        run: |
-          pytest -v
+        run: pytest -v
 
       - name: Build macOS FAMSEC.app bundle
-        run: |
-          pyinstaller --noconfirm --clean --onedir --windowed --name FAMSEC \
-            --paths src \
-            --collect-submodules famsec \
-            --collect-data matplotlib \
-            --collect-all pydantic_core \
-            --hidden-import matplotlib.backends.backend_qtagg \
-            --hidden-import openpyxl \
-            --exclude-module tkinter \
-            src/famsec/gui/launcher.py
+        run: pyinstaller --noconfirm --clean packaging/famsec.spec
 
       - name: Sign, smoke-test, and package FAMSEC-macOS.dmg
         run: |
@@ -154,23 +214,23 @@ jobs:
         with:
           name: FAMSEC-macOS-dmg
           path: FAMSEC-macOS.dmg
+          if-no-files-found: error
 
-  publish-release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-windows, build-macos]
+  publish-macos:
+    # Runs after the Windows release exists (no create-race), but still publishes
+    # the .dmg even if the Windows side failed.
+    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.build-macos.result == 'success'
+    needs: [build-macos, publish-windows]
     runs-on: ubuntu-latest
     steps:
-      - name: Download all artifacts
+      - name: Download macOS artifact
         uses: actions/download-artifact@v4
         with:
+          name: FAMSEC-macOS-dmg
           path: release_assets
-          merge-multiple: true
 
-      - name: Publish GitHub Release
+      - name: Attach FAMSEC-macOS.dmg to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            release_assets/FAMSEC.exe
-            release_assets/FAMSEC-Windows-Portable.zip
-            release_assets/FAMSEC-macOS.dmg
-          generate_release_notes: true
+          files: release_assets/FAMSEC-macOS.dmg
+          fail_on_unmatched_files: true
