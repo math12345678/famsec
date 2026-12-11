@@ -9,3 +9,5 @@ build/
 .mypy_cache/
 .ruff_cache/
 .DS_Store
+/FAMSEC*.log
+/FAMSEC_diagnostics.txt

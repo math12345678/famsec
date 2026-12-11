@@ -10,10 +10,21 @@ Standalone Python package, CLI, and PySide6 desktop application for **FAMSEC** (
 ## Quickstart
 
 ### Option A — Standalone App (No Python Required)
-- **Windows:** Download **`FAMSEC.exe`** from the [Releases page](https://github.com/math12345678/famsec/releases/latest) and double-click to launch.
+- **Windows:** Download from the [Releases page](https://github.com/math12345678/famsec/releases/latest):
+  - **`FAMSEC-Windows-Portable.zip`** (recommended): extract the whole folder (do not run from inside the zip) and double-click **`FAMSEC.exe`**. The folder also contains `FAMSEC_Lite.exe`, `FAMSEC_console.exe`, and `FAMSEC_debug.bat`.
+  - **`FAMSEC.exe`**: single-file version of the same app.
+  - **`FAMSEC_Lite.exe`**: zero-Qt fallback (tkinter) with the full **Formula Excel Generator** (Classic / REP / Full, multi-RMS repeat counts, custom fragments, separate k = 4/5/6 workbooks). It loads no Qt6, shiboken6, OpenGL, or Direct3D DLLs, so it runs even where locked-down Windows 11 machines (HVCI / WDAC / older GPU drivers) block Qt.
   *(If Windows SmartScreen prompts on first launch, click **More info → Run anyway**.)*
 - **macOS:** Download **`FAMSEC-macOS.dmg`** from the [Releases page](https://github.com/math12345678/famsec/releases/latest), open the `.dmg`, and drag **FAMSEC** into **Applications**.
   *(On first launch for an unsigned app, right-click **FAMSEC** → **Open**.)*
+
+#### Windows troubleshooting
+If FAMSEC closes immediately, double-click **`FAMSEC_debug.bat`** (in the Portable folder, or download it next to `FAMSEC.exe`). It runs FAMSEC and writes **`FAMSEC_diagnostics.txt`** containing:
+- the exit code (`0xC0000005` = native access violation);
+- `FAMSEC_startup.log`: every start-up stage (`1:stdlib`, `2:numpy`, `3:pandas`, `4:matplotlib`, `5:openpyxl`, `6:PySide6`, `7:QApplication`, `8:MainWindow`, ...) is written with flush + fsync, together with every DLL it loaded and its file version. The last `BEGIN` line without an `OK` is the failing stage;
+- the Windows Event Viewer *Application Error* entry (exact *Faulting module name*), Code Integrity / WDAC block events, and the system MSVC runtime and GPU driver versions.
+
+On Windows, FAMSEC forces conservative Qt rendering (`QT_OPENGL=software`, `QT_QPA_PLATFORM=windows:dpiawareness=1`). Set `FAMSEC_NATIVE_RENDERING=1` to opt out.
 
 ### Option B — Windows from Source (`C:\famsec`)
 1. Install Python 3.11+ from https://www.python.org/downloads/ (check **"Add Python to PATH"**).
@@ -86,9 +97,14 @@ famsec-gui
 ## Standalone Executable (PyInstaller)
 
 ```bash
-pip install pyinstaller
-pyinstaller packaging/famsec.spec
+pip install pyinstaller pefile
+pyinstaller packaging/famsec.spec                     # Portable one-dir (+ FAMSEC_console.exe on Windows)
+FAMSEC_ONEFILE=1 pyinstaller packaging/famsec.spec    # single-file FAMSEC.exe
+pyinstaller packaging/famsec_lite.spec                # single-file, zero-Qt FAMSEC_Lite.exe
+python scripts/verify_windows_bundle.py dist/FAMSEC   # audit: one MSVC runtime, no UPX
 ```
+
+The specs disable UPX and collapse every bundled `VCRUNTIME140*.dll` / `MSVCP140*.dll` into a single, highest-version copy in `_internal/`. An early run-time hook (`packaging/rthooks/pyi_rth_famsec_early.py`) pins that runtime before Qt loads.
 
 ## Architecture
 - `famsec.units` — Exact unit conversions (`HARTREE_TO_KCAL = 627.5095`, `HARTREE_TO_KJ = 2625.4996`).
@@ -97,11 +113,12 @@ pyinstaller packaging/famsec.spec
 - `famsec.io` — AIMAll 17.x–19.x `.sum` (full atomic/diatomic IQA + `(Bonded)` density bridges) and `*_atomicfiles/*.int` parser, plus JSON/CSV loaders.
 - `famsec.export` — Formula-driven Excel generator (`formula_workbook.py`), cell-by-cell verifier (`verify.py`), multi-sheet summary workbook, CSV/JSON/Markdown exporters.
 - `famsec.viz` — Publication-grade Matplotlib diverging bar charts, symmetric heatmaps, 80XC breakdowns, and pathway profiles.
-- `famsec.gui` — Native PySide6 desktop frontend calling `famsec.core` and `famsec.export` directly.
+- `famsec.gui` — Native PySide6 desktop frontend (`app.py`), checkpointed frozen launcher (`launcher.py`, `startup.py`), and the zero-Qt tkinter **FAMSEC Lite** Excel generator (`lite.py`, also `famsec-lite`).
 
 ## Running Tests & Linter
 
 ```bash
 QT_QPA_PLATFORM=offscreen .venv/bin/pytest -v
-.venv/bin/ruff check src tests
+.venv/bin/ruff check src tests scripts
+.venv/bin/python scripts/stress_test.py
 ```

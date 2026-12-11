@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "famsec"
-version = "0.1.4"
+version = "0.1.5"
 description = "Fragment Attributed Molecular System Energy Change (FAMSEC) analysis tool for IQA/QCT"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -33,18 +33,26 @@ dependencies = [
 
 [project.optional-dependencies]
 gui = [
-    "PySide6-Essentials>=6.7",
+    # Windows: pin PySide6 6.7.3. Its wheel is built against (and ships) MSVC runtime
+    # 14.39, i.e. before the MSVC 14.40 std::mutex ABI change, and predates Qt 6.8's
+    # switch to the DirectWrite font engine by default: the most conservative Qt 6 for
+    # 2018 Intel UHD 620 laptops under Windows 11 HVCI/WDAC. 6.7.3 supports CPython
+    # <= 3.12 only, so other platforms / newer Pythons keep the unpinned >= 6.7.
+    "PySide6-Essentials==6.7.3; sys_platform == 'win32' and python_version < '3.13'",
+    "PySide6-Essentials>=6.7; sys_platform != 'win32' or python_version >= '3.13'",
 ]
 dev = [
     "pytest>=8.0",
     "ruff>=0.6",
     "mypy>=1.11",
-    "PySide6-Essentials>=6.7",
+    "PySide6-Essentials==6.7.3; sys_platform == 'win32' and python_version < '3.13'",
+    "PySide6-Essentials>=6.7; sys_platform != 'win32' or python_version >= '3.13'",
 ]
 
 [project.scripts]
 famsec = "famsec.cli:main"
 famsec-gui = "famsec.gui.app:launch_gui"
+famsec-lite = "famsec.gui.lite:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/famsec"]
